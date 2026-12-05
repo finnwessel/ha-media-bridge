@@ -11,8 +11,8 @@ android {
         applicationId = "de.finnwessel.mediabridge"
         minSdk = 26
         targetSdk = 34
-        versionCode = 15
-        versionName = "0.7.3"
+        versionCode = 16
+        versionName = "0.7.4"
     }
 
     buildFeatures {

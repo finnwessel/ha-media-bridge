@@ -269,23 +269,35 @@ class MediaBridgeService : NotificationListenerService() {
     private fun forget(token: MediaSession.Token) {
         (controllers.remove(token) ?: retained.remove(token))?.let { it.controller.unregisterCallback(it.callback) }
         tracks.remove(token)
+        lastPlayed.remove(token)
     }
 
     /**
      * The session that matters: playing first, then paused/buffering, then
      * whatever the system ranks first. Inactive (retained) sessions count when
      * playing, or when paused in the app that is in the foreground.
+     *
+     * Among paused/buffering sessions the one that played most recently wins.
+     * Otherwise pausing a film could hand over to an old paused session the
+     * system ranks higher (e.g. Spotify in the background), and the state
+     * would suddenly show that app's track.
      */
     private fun primary(): MediaController? {
         val active = controllers.values.map { it.controller }
         val inactive = retained.values.map { it.controller }.reversed() // newest first
         val still = setOf("paused", "buffering")
+        val stillActive = active.filter { stateName(it.playbackState) in still }
+        val stillInactive = inactive.filter {
+            stateName(it.playbackState) in still && (foreground == null || it.packageName == foreground)
+        }
+        val lastPlaying = (stillActive + stillInactive)
+            .filter { lastPlayed.containsKey(it.sessionToken) }
+            .maxByOrNull { lastPlayed.getValue(it.sessionToken) }
         return active.firstOrNull { stateName(it.playbackState) == "playing" }
             ?: inactive.firstOrNull { stateName(it.playbackState) == "playing" }
-            ?: active.firstOrNull { stateName(it.playbackState) in still }
-            ?: inactive.firstOrNull {
-                stateName(it.playbackState) in still && (foreground == null || it.packageName == foreground)
-            }
+            ?: lastPlaying
+            ?: stillActive.firstOrNull()
+            ?: stillInactive.firstOrNull()
             ?: active.firstOrNull()
     }
 
@@ -407,12 +419,17 @@ class MediaBridgeService : NotificationListenerService() {
 
     private val tracks = HashMap<MediaSession.Token, PositionTrack>()
 
+    /** When each session was last seen playing (elapsedRealtime); picks the primary among paused ones. */
+    private val lastPlayed = HashMap<MediaSession.Token, Long>()
+
     private fun usesUptime(pkg: String) = Prefs.usesUptimeClock(this, pkg)
 
     private fun observe(controller: MediaController, state: PlaybackState) {
         val token = controller.sessionToken
         val track = tracks.getOrPut(token) { PositionTrack() }
         val now = SystemClock.elapsedRealtime()
+        // Playing now, or just stopped playing: this moment counts as "last played".
+        if (stateName(state) == "playing" || track.playing) lastPlayed[token] = now
         if (stateName(state) != "playing") {
             learnClock(controller.packageName, state)
             if (state.position >= 0) track.stillPosition = state.position
